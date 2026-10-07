@@ -40,10 +40,10 @@ export function AddServiceModal({ edit, prefill, groups, allServices, onClose }:
   // เลือก "Scan Folder" — เปิด picker, สแกน แล้วเติมฟอร์มจากโปรเจกต์ตัวแรก
   const scanFolder = async () => {
     setError('');
-    const { cwd } = await api.pickFolder();
-    if (!cwd) return;
     setPicking(true);
     try {
+      const { cwd } = await api.pickFolder();
+      if (!cwd) return;
       const { projects } = await api.scanFolder(cwd);
       const p = projects[0];
       if (!p) {

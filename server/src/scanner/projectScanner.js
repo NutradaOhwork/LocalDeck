@@ -6,16 +6,25 @@ import path from 'node:path';
 // เช่น React บางตัวใช้ webpack ไม่ใช่ vite — ถ้าเดามั่วจะพัง
 
 const IGNORE_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.venv', 'venv', '__pycache__', 'target', 'vendor']);
+const MAX_SCAN_DEPTH = 5;
+const MAX_PROJECTS = 500;
 
 // marker file → detector ที่รู้วิธีอ่านโปรเจกต์ชนิดนั้น (เรียงตามลำดับความสำคัญ)
 const MARKERS = ['package.json', 'docker-compose.yml', 'compose.yml', 'docker-compose.yaml', 'build.gradle', 'build.gradle.kts', 'pom.xml', 'pyproject.toml', 'requirements.txt', 'manage.py', 'go.mod', 'Cargo.toml', 'artisan'];
 
 export function scanFolder(rootDir, { maxDepth = 2 } = {}) {
-  if (!rootDir || !fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) {
+  let validRoot = false;
+  try {
+    validRoot = Boolean(rootDir) && fs.existsSync(rootDir) && fs.statSync(rootDir).isDirectory();
+  } catch {
+    validRoot = false;
+  }
+  if (!validRoot) {
     return [];
   }
   const found = [];
-  walk(rootDir, 0, maxDepth, found);
+  const safeDepth = Math.min(Math.max(Number.isInteger(Number(maxDepth)) ? Number(maxDepth) : 2, 0), MAX_SCAN_DEPTH);
+  walk(rootDir, 0, safeDepth, found);
   // dedupe ตาม cwd (โฟลเดอร์เดียวอาจมีหลาย marker) + เรียงตามชื่อ
   const byDir = new Map();
   for (const p of found) if (!byDir.has(p.cwd)) byDir.set(p.cwd, p);
@@ -23,6 +32,7 @@ export function scanFolder(rootDir, { maxDepth = 2 } = {}) {
 }
 
 function walk(dir, depth, maxDepth, out) {
+  if (out.length >= MAX_PROJECTS) return;
   let entries;
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -37,6 +47,7 @@ function walk(dir, depth, maxDepth, out) {
   for (const entry of entries) {
     if (entry.isDirectory() && !IGNORE_DIRS.has(entry.name) && !entry.name.startsWith('.')) {
       walk(path.join(dir, entry.name), depth + 1, maxDepth, out);
+      if (out.length >= MAX_PROJECTS) return;
     }
   }
 }

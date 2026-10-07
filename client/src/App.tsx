@@ -165,7 +165,12 @@ export default function App() {
   const openLogs = async (id: string) => {
     logIdRef.current = id;
     setLogServiceId(id);
-    setLogs(await api.logs(id));
+    try {
+      setLogs(await api.logs(id));
+    } catch (err) {
+      setLogs([]);
+      alert((err as Error).message);
+    }
   };
 
   const closeLogs = () => {

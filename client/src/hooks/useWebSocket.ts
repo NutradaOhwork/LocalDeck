@@ -16,7 +16,14 @@ export function useWebSocket(onMessage: (msg: ServerMessage) => void) {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       ws = new WebSocket(`${proto}://${location.host}/ws`);
       ws.onopen = () => setConnected(true);
-      ws.onmessage = (event) => handlerRef.current(JSON.parse(event.data));
+      ws.onmessage = (event) => {
+        try {
+          const message = JSON.parse(event.data);
+          handlerRef.current(message);
+        } catch (err) {
+          console.error('[LocalDeck] invalid WebSocket message', err);
+        }
+      };
       ws.onclose = () => {
         setConnected(false);
         if (!disposed) retry = setTimeout(connect, 2000);

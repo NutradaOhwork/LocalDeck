@@ -14,7 +14,7 @@ Dashboard หน้าเดียวสำหรับควบคุมทุ�
 
 ## เริ่มใช้งาน
 
-ต้องมี **Node.js 18+** และรันบน **Windows** (ดูหมายเหตุด้านล่าง)
+ต้องมี **Node.js 20.19+** และรันบน **Windows** (ดูหมายเหตุด้านล่าง)
 
 ```bash
 git clone <repo-url>
@@ -25,10 +25,24 @@ npm run dev
 
 แล้วเปิด **http://localhost:5199**
 
+### ใช้งานแบบ production บนเครื่องตัวเอง
+
+หลังจาก build แล้ว backend จะ serve หน้า dashboard ให้เองที่ port `4600`:
+
+```bash
+npm run start:prod
+```
+
+แล้วเปิด **http://127.0.0.1:4600**
+
+หรือดับเบิลคลิก `start-localdeck.bat` ได้เลย
+
 - Backend API + WebSocket: port `4600` (เปลี่ยนได้ด้วย env `LOCALDECK_PORT`)
+- LocalDeck bind เฉพาะ `127.0.0.1` สำหรับการใช้งานบนเครื่องตัวเอง (เปลี่ยนได้ด้วย env `LOCALDECK_HOST`)
+- Service ที่ระบุ port จะ timeout ตอน start ตามค่า `LOCALDECK_START_TIMEOUT_MS` (ค่าเริ่มต้น 30 วินาที)
 - กด **+ Add Service** → ใส่ชื่อ, โฟลเดอร์โปรเจค (กด **Browse** เลือกจาก dialog ได้), คำสั่งรัน (เช่น `npm run dev`), port
 
-ทะเบียน service เก็บอยู่ที่ `server/data/services.json` (แก้มือได้)
+ทะเบียน service เก็บอยู่ที่ `server/data/services.json` (แก้มือได้) หรือกำหนดโฟลเดอร์เองด้วย `LOCALDECK_DATA_DIR`
 
 ## โครงสร้าง
 

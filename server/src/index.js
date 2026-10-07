@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawn, execFile } from 'node:child_process';
 import express from 'express';
 import { WebSocketServer } from 'ws';
@@ -10,7 +11,12 @@ import { ServiceManager, httpError } from './serviceManager.js';
 import { StatsCollector } from './statsCollector.js';
 import { scanFolder } from './scanner/projectScanner.js';
 
+const HOST = process.env.LOCALDECK_HOST || '127.0.0.1';
 const PORT = process.env.LOCALDECK_PORT ? Number(process.env.LOCALDECK_PORT) : 4600;
+
+if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) {
+  throw new Error(`invalid LOCALDECK_PORT: ${process.env.LOCALDECK_PORT}`);
+}
 
 const scanner = new PortScanner(3000);
 const manager = new ServiceManager(scanner);
@@ -109,10 +115,16 @@ function pickFolder(initial) {
   });
 }
 
+function launchDetached(command, args, options) {
+  const child = spawn(command, args, options);
+  child.on('error', (err) => console.error(`[launcher] ${command}:`, err.message));
+  child.unref();
+}
+
 // ---- REST API ----
 
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: '256kb' }));
 
 const wrap = (fn) => async (req, res) => {
   try {
@@ -160,12 +172,15 @@ app.post('/api/services/:id/restart', wrap((req) => manager.restart(req.params.i
 // start/stop หลายตัวพร้อมกัน (Start Group) — ไม่ให้ตัวที่ fail หยุดตัวอื่น
 app.post('/api/services/bulk-action', wrap(async (req) => {
   const { ids, action } = req.body ?? {};
-  if (!Array.isArray(ids) || !['start', 'stop', 'restart'].includes(action)) {
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 100 || !['start', 'stop', 'restart'].includes(action)) {
     throw httpError(400, 'ids[] and valid action are required');
   }
-  const results = await Promise.allSettled(ids.map((id) => manager[action](id)));
+  const uniqueIds = [...new Set(ids)];
+  const results = await Promise.allSettled(uniqueIds.map((id) => action === 'start'
+    ? manager.startWithDeps(id)
+    : manager[action](id)));
   const errors = results
-    .map((r, i) => (r.status === 'rejected' ? { id: ids[i], error: r.reason?.message ?? 'failed' } : null))
+    .map((r, i) => (r.status === 'rejected' ? { id: uniqueIds[i], error: r.reason?.message ?? 'failed' } : null))
     .filter(Boolean);
   return { ok: true, errors };
 }));
@@ -177,19 +192,22 @@ app.get('/api/ports', wrap(() => enrichedPorts()));
 app.post('/api/ports/:pid/kill', wrap(async (req) => {
   const pid = Number(req.params.pid);
   if (!pid || pid === process.pid) throw httpError(400, 'invalid pid');
-  await new Promise((resolve) => treeKill(pid, 'SIGTERM', () => resolve()));
+  const portInfo = scanner.ports.find((p) => p.pid === pid);
+  if (!portInfo) throw httpError(409, 'process is no longer listening on a scanned port');
+  await new Promise((resolve, reject) => treeKill(pid, 'SIGTERM', (err) => (err ? reject(err) : resolve())));
+  await scanner.rescan();
 }));
 
 app.post('/api/services/:id/open-folder', wrap((req) => {
   const service = manager.getService(req.params.id);
   if (!service) throw httpError(404, 'service not found');
   if (req.query.app === 'code') {
-    spawn('cmd', ['/c', 'code', '.'], { cwd: service.cwd, windowsHide: true, detached: true }).unref();
+    launchDetached('cmd', ['/c', 'code', '.'], { cwd: service.cwd, windowsHide: true, detached: true });
   } else if (req.query.app === 'terminal') {
-    spawn('cmd', ['/c', 'start', '""', 'cmd', '/k', `cd /d "${service.cwd}"`], { windowsHide: true, detached: true }).unref();
+    launchDetached('cmd', ['/c', 'start', '""', 'cmd', '/k', `cd /d "${service.cwd}"`], { windowsHide: true, detached: true });
   } else {
     // explorer คืน exit code 1 เสมอ ไม่ต้องเช็ค
-    spawn('explorer', [service.cwd], { windowsHide: true, detached: true }).unref();
+    launchDetached('explorer', [service.cwd], { windowsHide: true, detached: true });
   }
 }));
 
@@ -197,10 +215,33 @@ app.post('/api/services/:id/open-folder', wrap((req) => {
 // (dialog เด้งบนเครื่อง server — ใช้ได้เพราะ LocalDeck ออกแบบให้ server = เครื่องผู้ใช้)
 app.post('/api/pick-folder', wrap((req) => pickFolder(req.body?.initial)));
 
+app.get('/health', (_req, res) => {
+  res.json({ ok: true, scannedAt: scanner.scannedAt || null });
+});
+
+// Production build is served by the same local server. During development the
+// Vite dev server remains responsible for the client and proxies /api + /ws.
+const clientDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../client/dist');
+const clientIndex = path.join(clientDist, 'index.html');
+if (fs.existsSync(clientIndex)) {
+  app.use(express.static(clientDist));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api/') || req.path === '/health') return next();
+    res.sendFile(clientIndex);
+  });
+}
+
 // ---- WebSocket: push สถานะ/logs/stats/ports แบบ real-time ----
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
+server.on('error', (err) => {
+  console.error('[server]', err.message);
+  scanner.stop();
+  process.exitCode = 1;
+  if (err.code === 'EADDRINUSE') process.exit(1);
+});
+wss.on('error', (err) => console.error('[websocket]', err.message));
 
 function broadcast(message) {
   const data = JSON.stringify(message);
@@ -221,18 +262,27 @@ scanner.on('scan', () => broadcast({ type: 'ports', ports: enrichedPorts() }));
 scanner.on('error', (err) => console.error('[scanner]', err.message));
 
 scanner.start();
-server.listen(PORT, () => {
-  console.log(`LocalDeck server listening on http://localhost:${PORT}`);
+server.listen(PORT, HOST, () => {
+  const address = server.address();
+  const actualPort = typeof address === 'object' && address ? address.port : PORT;
+  console.log(`LocalDeck server listening on http://${HOST}:${actualPort}`);
 });
 
 // ปิด server → หยุดทุก service ที่เราสั่งรันไว้ด้วย จะได้ไม่มี process ค้าง
+let shuttingDown = false;
 async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log('shutting down, stopping managed services...');
   await Promise.allSettled(
     [...manager.runtime.entries()]
       .filter(([, rt]) => rt.child)
       .map(([id]) => manager.stop(id)),
   );
+  scanner.stop();
+  for (const client of wss.clients) client.terminate();
+  await new Promise((resolve) => wss.close(() => resolve()));
+  await new Promise((resolve) => server.close(() => resolve()));
   process.exit(0);
 }
 process.on('SIGINT', shutdown);

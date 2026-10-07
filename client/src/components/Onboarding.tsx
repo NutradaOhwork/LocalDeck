@@ -18,10 +18,10 @@ export function Onboarding({ onImported }: Props) {
 
   const scan = async () => {
     setError('');
-    const { cwd } = await api.pickFolder();
-    if (!cwd) return; // กด cancel
     setScanning(true);
     try {
+      const { cwd } = await api.pickFolder();
+      if (!cwd) return; // กด cancel
       const { projects } = await api.scanFolder(cwd);
       setProjects(projects);
       setSelected(new Set(projects.map((p) => p.cwd))); // เลือกทั้งหมดไว้ก่อน
@@ -46,7 +46,7 @@ export function Onboarding({ onImported }: Props) {
     setError('');
     try {
       const chosen = projects.filter((p) => selected.has(p.cwd));
-      await api.importServices(
+      const result = await api.importServices(
         chosen.map((p) => ({
           name: p.name,
           type: p.type,
@@ -56,9 +56,13 @@ export function Onboarding({ onImported }: Props) {
           port: p.port,
         })),
       );
+      if (result.errors.length > 0) {
+        setError(result.errors.map((item) => `${item.name}: ${item.error}`).join('\n'));
+      }
       onImported();
     } catch (err) {
       setError((err as Error).message);
+    } finally {
       setImporting(false);
     }
   };
